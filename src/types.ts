@@ -1,4 +1,4 @@
-export type ProviderId = "anthropic" | "openrouter" | "venice";
+export type ProviderId = "anthropic" | "openrouter" | "venice" | "ollama";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type HarnessId = "factory" | "page" | "coding" | "image" | "controls" | "cron";
 export type ThemeId = "tsf-dark" | "midnight" | "high-contrast" | "light";

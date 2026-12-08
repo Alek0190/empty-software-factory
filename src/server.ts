@@ -42,7 +42,7 @@ app.get("/api/state", (_req, res) => {
     agent: agent.snapshot(),
     catalog: {
       models: MODELS,
-      providers: Object.values(PROVIDERS).map(({ id, label, envKey, defaultModel, keyUrl }) => ({ id, label, envKey, defaultModel, keyUrl, keyConfigured: hasKey(id) })),
+      providers: Object.values(PROVIDERS).map(({ id, label, envKey, defaultModel, keyUrl, baseUrl, keyless }) => ({ id, label, envKey, defaultModel, keyUrl, keyConfigured: hasKey(id), keyless: !!keyless, ...(keyless ? { baseUrl } : {}) })),
       efforts: EFFORTS,
       themes: THEMES,
       harnesses: HARNESS_DEFS.map(({ instructions, ...h }) => h),

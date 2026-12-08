@@ -281,12 +281,18 @@ const actionList = [
     }),
     run: async ({ provider, model }) => {
       const p = (provider ?? store.state.settings.provider) as (typeof PROVIDER_IDS)[number];
-      const m = model?.trim() || (provider && provider !== store.state.settings.provider ? PROVIDERS[p].defaultModel : store.state.settings.model);
+      const switching = !model?.trim() && provider !== undefined && provider !== store.state.settings.provider;
+      let m = model?.trim() || (switching ? PROVIDERS[p].defaultModel : store.state.settings.model);
       if (p === "anthropic") {
         if (!MODELS.some((x) => x.id === m)) throw new Error(`Unknown Anthropic model ${m}. Options: ${MODELS.map((x) => x.id).join(", ")}`);
       } else {
         // Validate against the live catalog when it is reachable; offline, trust the caller.
         const catalog = await listModels(p).catch(() => null);
+        // Switching providers without naming a model: fall back to one that exists (e.g. any installed Ollama model).
+        if (switching && catalog?.length && !catalog.some((x) => x.id === m)) m = catalog[0].id;
+        if (switching && p === "ollama" && catalog && !catalog.length) {
+          throw new Error("Ollama has no installed models with tool support. Pull one first, e.g. `ollama pull qwen3:8b`.");
+        }
         if (catalog && !catalog.some((x) => x.id === m)) {
           throw new Error(`${PROVIDERS[p].label} has no tool-capable model "${m}". Call list_models to see the options.`);
         }
@@ -299,7 +305,7 @@ const actionList = [
     name: "list_models",
     harness: "controls",
     description:
-      "List the tool-capable models of a provider (openrouter or venice; anthropic returns the built-in list), with context length, max output and supported reasoning efforts. Optional query filters by substring.",
+      "List the tool-capable models of a provider (openrouter, venice, or the locally installed ollama models; anthropic returns the built-in list), with context length, max output and supported reasoning efforts. Optional query filters by substring.",
     schema: z.object({ provider: z.enum(PROVIDER_IDS as [string, ...string[]]).optional(), query: z.string().optional() }),
     run: async ({ provider, query }) => {
       const p = (provider ?? store.state.settings.provider) as (typeof PROVIDER_IDS)[number];

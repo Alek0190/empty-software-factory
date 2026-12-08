@@ -850,7 +850,9 @@ function settingsBody(tab, s) {
   const c = S.catalog;
   if (tab === "model") {
     const prov = c.providers.find((p) => p.id === s.provider) ?? c.providers[0];
-    const keyNote = prov.keyConfigured
+    const keyNote = prov.keyless
+      ? h("p", { class: "hint" }, `Runs on this machine at ${prov.baseUrl}; no API key needed. Start it with \`ollama serve\` and install a tool-capable model with \`ollama pull <model>\` (browse: ${prov.keyUrl}).`)
+      : prov.keyConfigured
       ? h("p", { class: "hint" }, `${prov.envKey} is set.`)
       : h("p", { class: "hint", style: "color:var(--danger)" }, `${prov.envKey} is not set. Add it to the .env file in the project root (key: ${prov.keyUrl}) and restart the factory.`);
     let modelPicker;
@@ -879,6 +881,8 @@ function settingsBody(tab, s) {
             ? "Loading the model catalog…"
             : cache.error
               ? `Could not load the model catalog: ${cache.error}`
+              : s.provider === "ollama" && !models.length
+                ? "No installed Ollama models with tool support. Install one with `ollama pull qwen3:8b`, then reopen this tab."
               : `${models.length} tool-capable models. Start typing to search.${current ? ` Current: ${current.contextLength ? `${Math.round(current.contextLength / 1000)}K context` : "context unknown"}${current.efforts.length ? `, effort ${current.efforts.join("/")}` : ", no effort control"}.` : ""}`,
         ),
       );

@@ -40,3 +40,17 @@ test("maps factory effort onto what the model supports", () => {
   assert.equal(pickEffort("high", []), null);
   assert.equal(pickEffort("high", ["none"]), null);
 });
+
+test("converts chat messages to Ollama's native shape", async () => {
+  const { toOllamaMessages } = await import("../src/providers.js");
+  const out = toOllamaMessages([
+    { role: "system", content: "S" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "create_page", arguments: '{"title":"T"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "ok" },
+  ]);
+  assert.deepEqual(out, [
+    { role: "system", content: "S" },
+    { role: "assistant", content: "", tool_calls: [{ function: { name: "create_page", arguments: { title: "T" } } }] },
+    { role: "tool", content: "ok", tool_name: "create_page" },
+  ]);
+});

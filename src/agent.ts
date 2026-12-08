@@ -6,7 +6,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ACTIONS, actionSchema, agentHooks, runAction, type Actor } from "./actions.js";
 import { HARNESS_DEFS } from "./harnesses.js";
-import { PROVIDERS, ProviderError, completeOnce, streamChatTurn, type OpenAIProviderId } from "./providers.js";
+import { PROVIDERS, ProviderError, completeOnce, contextLimit, streamChatTurn, type OpenAIProviderId } from "./providers.js";
 import { store } from "./store.js";
 import type { AgentStatus, ProviderId } from "./types.js";
 
@@ -264,7 +264,9 @@ class DurableAgent {
         onToolStart: () => this.setStatus("executing"),
       });
       if (thinking) store.addFeed("thinking", thinking);
-      if (promptTokens === null) message.usage.input_tokens = estimateTokens([this.systemPrompt(), store.conversation]);
+      // Ollama reports only tokens it had to evaluate (its prompt cache hides the rest), so never trust a figure below the estimate there.
+      const estimate = estimateTokens([this.systemPrompt(), this.tools(), store.conversation]);
+      if (promptTokens === null || provider === "ollama") message.usage.input_tokens = Math.max(promptTokens ?? 0, estimate);
       return message;
     } finally {
       this.stream = null;
@@ -278,13 +280,16 @@ class DurableAgent {
    */
   private async compactIfNeeded(provider: OpenAIProviderId) {
     const s = store.state.settings;
-    const trigger = s.autoCompaction ? s.autoCompactionThreshold : s.forcedCompactionThreshold;
-    const used = Math.max(store.state.context.inputTokens, estimateTokens(store.conversation));
+    // Never wait past ~75% of the model's real window: small local models would overflow first.
+    const limit = await contextLimit(provider, s.model);
+    const configured = s.autoCompaction ? s.autoCompactionThreshold : s.forcedCompactionThreshold;
+    const trigger = limit ? Math.min(configured, Math.floor(limit * 0.75)) : configured;
+    const used = Math.max(store.state.context.inputTokens, estimateTokens([this.systemPrompt(), this.tools(), store.conversation]));
     if (used < trigger || store.conversation.length < 3) return;
     if (Date.now() - this.compactionFailedAt < 5 * 60_000) return; // do not hammer a failing summarizer
 
     this.setStatus("compacting");
-    const transcript = JSON.stringify(store.conversation).slice(-Math.max(trigger, 200_000) * 3);
+    const transcript = JSON.stringify(store.conversation).slice(-Math.min(Math.max(trigger, 20_000), limit ? limit * 0.6 : Infinity) * 3);
     const controller = new AbortController();
     this.stream = { abort: () => controller.abort() };
     try {
@@ -395,7 +400,7 @@ class DurableAgent {
     } else if (!this.connected && err instanceof Anthropic.AnthropicError) {
       msg = `Could not reach the Claude API: ${err.message}\nRun \`ant auth login\` or set ANTHROPIC_API_KEY, then restart the factory.`;
     } else if (!this.connected && provider !== "anthropic") {
-      msg = `Could not reach ${PROVIDERS[provider].label}: ${(err as Error)?.message ?? String(err)}`;
+      msg = `Could not reach ${PROVIDERS[provider].label}: ${(err as Error)?.message ?? String(err)}${provider === "ollama" ? "\nIs Ollama running? Start it with `ollama serve`." : ""}`;
     } else {
       msg = `Agent error: ${(err as Error)?.message ?? String(err)}`;
     }

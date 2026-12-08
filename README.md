@@ -115,15 +115,16 @@ cp .env.example .env  # then put your OPENROUTER_API_KEY and/or VENICE_API_KEY i
 npm start             # http://127.0.0.1:4310
 ```
 
-**Providers.** The agent can run on **OpenRouter** (default), **Venice.ai** or **Anthropic**. Pick one under Core 4 → Model & Thinking (`,`). Keys come from the environment, and `npm start` / `npm run dev` load `.env` automatically:
+**Providers.** The agent can run on **OpenRouter** (default), **Venice.ai**, **Anthropic**, or local models through **Ollama**. Pick one under Core 4 → Model & Thinking (`,`). Keys come from the environment, and `npm start` / `npm run dev` load `.env` automatically:
 
 | Provider | Key variable | Model ids |
 | :--- | :--- | :--- |
 | OpenRouter | `OPENROUTER_API_KEY` | e.g. `anthropic/claude-sonnet-5.5` (live, searchable list in the settings) |
 | Venice.ai | `VENICE_API_KEY` | e.g. `claude-sonnet-5-5` (live, searchable list in the settings) |
 | Anthropic | `ANTHROPIC_API_KEY` (or `ant auth login`) | `claude-opus-5-5`, `claude-sonnet-5-5`, … |
+| Ollama (local) | none — optional `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`), `OLLAMA_NUM_CTX` (default 32768) | any installed model with tool support, e.g. `qwen3:8b` (`ollama pull qwen3:8b`) |
 
-OpenRouter and Venice go through their OpenAI-compatible Chat Completions APIs, and only models that support tool calling are listed. Thinking level maps to the model's nearest supported reasoning effort. They have no server-side compaction, so the factory compacts on the client by asking the same model to summarize the history once the threshold is reached. Reset the conversation after switching providers if old history causes request errors.
+OpenRouter and Venice go through their OpenAI-compatible Chat Completions APIs, and only models that support tool calling are listed. Thinking level maps to the model's nearest supported reasoning effort. They have no server-side compaction, so the factory compacts on the client by asking the same model to summarize the history once the threshold is reached. Ollama is driven through its native `/api/chat` so the factory can set the context window (`num_ctx`); only installed models that report tool support are listed, and compaction triggers at the lower of your threshold and 75% of that window. The system prompt plus tool definitions alone take several thousand tokens, so keep `OLLAMA_NUM_CTX` at 16K or more. Reset the conversation after switching providers if old history causes request errors.
 
 | Command | Purpose |
 | :--- | :--- |
@@ -131,7 +132,7 @@ OpenRouter and Venice go through their OpenAI-compatible Chat Completions APIs, 
 | `npm test` | Action-registry tests (pages, sandbox confinement, crons, guards) |
 | `npm run typecheck` | TypeScript check |
 
-**Environment:** `OPENROUTER_API_KEY`, `VENICE_API_KEY`, `ANTHROPIC_API_KEY`, `PORT` (4310), `FACTORY_HOST` (127.0.0.1), `FACTORY_DATA_DIR` (`data/`), `FACTORY_SANDBOX_DIR` (`sandbox/`), `FACTORY_SHELL` (default Git Bash on Windows, else `/bin/bash`).
+**Environment:** `OPENROUTER_API_KEY`, `VENICE_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_BASE_URL`, `OLLAMA_NUM_CTX`, `PORT` (4310), `FACTORY_HOST` (127.0.0.1), `FACTORY_DATA_DIR` (`data/`), `FACTORY_SANDBOX_DIR` (`sandbox/`), `FACTORY_SHELL` (default Git Bash on Windows, else `/bin/bash`).
 
 ### Code map
 
@@ -140,7 +141,7 @@ OpenRouter and Venice go through their OpenAI-compatible Chat Completions APIs, 
 | `src/actions.ts` | **Access parity.** One registry of actions (pages, coding, image, controls, cron, factory). The UI calls them via `POST /api/actions/:name`; the agent gets the same handlers as tools. |
 | `src/harnesses.ts` | Harness slice definitions and their system-prompt fragments. |
 | `src/agent.ts` | Durable agent: task queue, streaming tool loop across providers, adaptive thinking + effort, server-side compaction (auto threshold, or forced limit when auto is off), refusal fallbacks, crash-safe history. |
-| `src/providers.ts` | OpenRouter and Venice.ai adapters: live model catalogs, Anthropic-to-Chat-Completions history translation, SSE streaming of one tool-calling turn, effort mapping, one-shot summaries for client-side compaction. |
+| `src/providers.ts` | OpenRouter, Venice.ai and Ollama adapters: live model catalogs, Anthropic-to-Chat-Completions history translation, SSE streaming of one tool-calling turn, effort mapping, one-shot summaries for client-side compaction. |
 | `src/cron.ts` | In-process Cron Prompts scheduler (keeps running with the browser closed). |
 | `src/store.ts` | JSON persistence (`data/state.json`, `data/conversation.json`) and the SSE event bus. |
 | `src/server.ts` | Express server, SSE stream, same-origin JSON guard. |

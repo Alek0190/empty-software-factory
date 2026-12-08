@@ -1,7 +1,9 @@
 /**
- * Model providers other than Anthropic: OpenRouter and Venice.ai.
+ * Model providers other than Anthropic: OpenRouter, Venice.ai and a local Ollama.
  *
- * Both speak the OpenAI Chat Completions protocol. The factory keeps its
+ * OpenRouter and Venice speak the OpenAI Chat Completions protocol; Ollama is
+ * driven through its native /api/chat so the context window (num_ctx) can be
+ * set, which its OpenAI-compatible endpoint cannot do. The factory keeps its
  * conversation in Anthropic's message shape, so this module translates the
  * history out, streams one turn back, and returns it as an Anthropic-shaped
  * message. The agent loop does not need to know which provider answered.
@@ -19,7 +21,13 @@ interface ProviderDef {
   baseUrl: string;
   defaultModel: string;
   keyUrl: string;
+  /** Local providers need no API key. */
+  keyless?: boolean;
 }
+
+const OLLAMA_URL = (process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434").replace(/\/+$/, "");
+/** Context window requested from Ollama. Larger values cost more (V)RAM. */
+export const OLLAMA_NUM_CTX = Math.max(4096, Number(process.env.OLLAMA_NUM_CTX) || 32_768);
 
 export const PROVIDERS: Record<ProviderId, ProviderDef> = {
   anthropic: {
@@ -46,11 +54,21 @@ export const PROVIDERS: Record<ProviderId, ProviderDef> = {
     defaultModel: "claude-sonnet-5-5",
     keyUrl: "https://venice.ai/settings/api",
   },
+  ollama: {
+    id: "ollama",
+    label: "Ollama (local)",
+    envKey: "OLLAMA_BASE_URL",
+    baseUrl: OLLAMA_URL,
+    defaultModel: "qwen3:8b",
+    keyUrl: "https://ollama.com/search?c=tools",
+    keyless: true,
+  },
 };
 
 export const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 
 export function hasKey(provider: ProviderId): boolean {
+  if (PROVIDERS[provider].keyless) return true;
   return Boolean(process.env[PROVIDERS[provider].envKey]?.trim());
 }
 
@@ -85,6 +103,11 @@ export async function listModels(provider: OpenAIProviderId): Promise<ModelInfo[
   const hit = catalogCache.get(provider);
   if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.models;
 
+  if (provider === "ollama") {
+    const models = await listOllamaModels();
+    catalogCache.set(provider, { at: Date.now(), models });
+    return models;
+  }
   const def = PROVIDERS[provider];
   const url = provider === "venice" ? `${def.baseUrl}/models?type=text` : `${def.baseUrl}/models`;
   const res = await fetch(url, { headers: authHeaders(provider, false), signal: AbortSignal.timeout(20_000) });
@@ -125,6 +148,48 @@ function fromVenice(m: any): ModelInfo | null {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
+/** Installed Ollama models that support tool calling (all of them on Ollama builds without capabilities). */
+async function listOllamaModels(): Promise<ModelInfo[]> {
+  const res = await fetch(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(5_000) }).catch((err: Error) => {
+    throw new ProviderError("ollama", null, `Ollama is not reachable at ${OLLAMA_URL} (${err.message}). Start it with \`ollama serve\`.`);
+  });
+  if (!res.ok) throw new ProviderError("ollama", res.status, `Could not list Ollama models (HTTP ${res.status})`);
+  const tags = ((await res.json()) as { models?: { name?: string }[] }).models ?? [];
+  const infos = await Promise.all(
+    tags.map(async (t): Promise<ModelInfo | null> => {
+      if (typeof t.name !== "string") return null;
+      try {
+        const r = await fetch(`${OLLAMA_URL}/api/show`, { method: "POST", body: JSON.stringify({ model: t.name }), signal: AbortSignal.timeout(10_000) });
+        const show = (await r.json()) as { capabilities?: string[]; model_info?: Record<string, unknown> };
+        const caps = show.capabilities;
+        if (caps && !caps.includes("tools")) return null;
+        const ctxEntry = Object.entries(show.model_info ?? {}).find(([k]) => k.endsWith(".context_length"));
+        return {
+          id: t.name,
+          label: t.name,
+          contextLength: num(ctxEntry?.[1]),
+          maxOutput: null,
+          efforts: caps?.includes("thinking") ? (t.name.startsWith("gpt-oss") ? ["low", "medium", "high"] : ["on"]) : [],
+        };
+      } catch {
+        return { id: t.name, label: t.name, contextLength: null, maxOutput: null, efforts: [] };
+      }
+    }),
+  );
+  return infos.filter((m): m is ModelInfo => m !== null).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** The context window a request will really get, when known (Ollama: the num_ctx we send). */
+export async function contextLimit(provider: OpenAIProviderId, model: string): Promise<number | null> {
+  const info = await modelInfo(provider, model);
+  return provider === "ollama" ? ollamaContext(info) : (info?.contextLength ?? null);
+}
+
+/** Context window actually used for an Ollama model: OLLAMA_NUM_CTX, capped by what the model supports. */
+export function ollamaContext(info: ModelInfo | null): number {
+  return info?.contextLength ? Math.min(info.contextLength, OLLAMA_NUM_CTX) : OLLAMA_NUM_CTX;
+}
+
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
@@ -143,7 +208,7 @@ export function pickEffort(requested: Effort, supported: string[]): string | nul
 
 // ---------- message translation ----------
 
-type ChatMessage =
+export type ChatMessage =
   | { role: "system" | "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: ChatToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
@@ -227,8 +292,8 @@ export interface ChatTurnResult {
 
 function authHeaders(provider: OpenAIProviderId, required = true): Record<string, string> {
   const def = PROVIDERS[provider];
-  const key = process.env[def.envKey]?.trim();
-  if (!key && required) throw new ProviderError(provider, 401, `${def.envKey} is not set.`);
+  const key = def.keyless ? undefined : process.env[def.envKey]?.trim();
+  if (!key && required && !def.keyless) throw new ProviderError(provider, 401, `${def.envKey} is not set.`);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (key) headers.Authorization = `Bearer ${key}`;
   if (provider === "openrouter") headers["X-Title"] = "Empty Software Factory";
@@ -246,6 +311,7 @@ async function modelInfo(provider: OpenAIProviderId, model: string): Promise<Mod
 export async function streamChatTurn(req: ChatTurnRequest): Promise<ChatTurnResult> {
   const def = PROVIDERS[req.provider];
   const info = await modelInfo(req.provider, req.model);
+  if (req.provider === "ollama") return streamOllamaTurn(req, info);
   const effort = pickEffort(req.effort, info?.efforts ?? []);
 
   const body: Record<string, unknown> = {
@@ -329,11 +395,20 @@ export async function streamChatTurn(req: ChatTurnRequest): Promise<ChatTurnResu
     handle(chunk);
   }
 
+  const message = buildMessage(req.model, text, [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => c), finish === "length" ? "max_tokens" : finish === "content_filter" ? "refusal" : null, promptTokens, outputTokens);
+  return { message, promptTokens, thinking: req.showThinking ? thinking.trim() : "" };
+}
+
+
+type RawCall = { id: string; name: string; args: string };
+
+/** Assemble an Anthropic-shaped assistant message from streamed text and tool calls. */
+function buildMessage(model: string, text: string, rawCalls: RawCall[], forcedStop: "max_tokens" | "refusal" | null, promptTokens: number | null, outputTokens: number) {
   const content: Anthropic.Beta.BetaContentBlock[] = [];
   // Reasoning text is reported separately: an unsigned thinking block in the history
   // would be rejected if the conversation is later sent to Anthropic.
   if (text) content.push({ type: "text", text, citations: null } as Anthropic.Beta.BetaContentBlock);
-  for (const call of [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => c)) {
+  for (const call of rawCalls) {
     if (!call.name) continue;
     let input: unknown;
     try {
@@ -347,23 +422,158 @@ export async function streamChatTurn(req: ChatTurnRequest): Promise<ChatTurnResu
   }
 
   const hasTools = content.some((b) => b.type === "tool_use");
-  const stop_reason = finish === "length" ? "max_tokens" : finish === "content_filter" ? "refusal" : hasTools ? "tool_use" : "end_turn";
+  const stop_reason = forcedStop ?? (hasTools ? "tool_use" : "end_turn");
 
   const message = {
     id: `msg_${randomUUID()}`,
     type: "message",
     role: "assistant",
-    model: req.model,
+    model,
     content,
     stop_reason,
     stop_sequence: null,
     usage: { input_tokens: promptTokens ?? 0, output_tokens: outputTokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
   } as unknown as Anthropic.Beta.BetaMessage;
+  return message;
+}
+
+// ---------- Ollama (native /api/chat) ----------
+
+type OllamaMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string; tool_calls?: { function: { name: string; arguments: unknown } }[] }
+  | { role: "tool"; content: string; tool_name?: string };
+
+/** Chat Completions messages to Ollama's native shape (object arguments, tool results by name). */
+export function toOllamaMessages(messages: ChatMessage[]): OllamaMessage[] {
+  const names = new Map<string, string>();
+  return messages.map((m): OllamaMessage => {
+    if (m.role === "assistant") {
+      for (const c of m.tool_calls ?? []) names.set(c.id, c.function.name);
+      const calls = m.tool_calls?.map((c) => ({ function: { name: c.function.name, arguments: safeJson(c.function.arguments) } }));
+      return { role: "assistant", content: m.content ?? "", ...(calls?.length ? { tool_calls: calls } : {}) };
+    }
+    if (m.role === "tool") return { role: "tool", content: m.content, tool_name: names.get(m.tool_call_id) };
+    return m;
+  });
+}
+
+function safeJson(s: string): unknown {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return {};
+  }
+}
+
+interface OllamaChunk {
+  error?: string;
+  message?: { content?: string; thinking?: string; tool_calls?: { function?: { name?: string; arguments?: unknown } }[] };
+  done?: boolean;
+  done_reason?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+}
+
+function ollamaBody(model: string, messages: OllamaMessage[], info: ModelInfo | null, extra: Record<string, unknown>) {
+  return { model, messages, options: { num_ctx: ollamaContext(info) }, ...extra };
+}
+
+async function ollamaFetch(body: unknown, signal?: AbortSignal): Promise<Response> {
+  const res = await fetch(`${OLLAMA_URL}/api/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal }).catch((err: Error) => {
+    if (err.name === "AbortError") throw err;
+    throw new ProviderError("ollama", null, `Ollama is not reachable at ${OLLAMA_URL} (${err.message}). Start it with \`ollama serve\`.`);
+  });
+  if (!res.ok || !res.body) {
+    const detail = await res.text().catch(() => "");
+    const hint = res.status === 404 ? ` Pull it with \`ollama pull ${(body as { model: string }).model}\`.` : "";
+    throw new ProviderError("ollama", res.status, `Ollama HTTP ${res.status}: ${errorDetail(detail) || res.statusText}.${hint}`);
+  }
+  return res;
+}
+
+async function streamOllamaTurn(req: ChatTurnRequest, info: ModelInfo | null): Promise<ChatTurnResult> {
+  const extra: Record<string, unknown> = {
+    stream: true,
+    tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } })),
+  };
+  // gpt-oss takes a level; other thinking models take a boolean. Non-thinking models get nothing.
+  if (info?.efforts.includes("on")) extra.think = true;
+  else if (info?.efforts.length) extra.think = pickEffort(req.effort, info.efforts) ?? true;
+  const res = await ollamaFetch(ollamaBody(req.model, toOllamaMessages(toChatMessages(req.system, req.messages)), info, extra), req.signal);
+  req.onConnected();
+
+  let text = "";
+  let thinking = "";
+  let doneReason: string | null = null;
+  let promptTokens: number | null = null;
+  let outputTokens = 0;
+  const calls: RawCall[] = [];
+
+  for await (const line of ndjsonLines(res.body!)) {
+    let chunk: OllamaChunk;
+    try {
+      chunk = JSON.parse(line) as OllamaChunk;
+    } catch {
+      continue;
+    }
+    if (chunk.error) throw new ProviderError("ollama", null, `Ollama error: ${chunk.error}`);
+    const m = chunk.message ?? {};
+    if (m.thinking) {
+      thinking += m.thinking;
+      if (req.showThinking) req.onThinking(m.thinking);
+    }
+    if (m.content) {
+      text += m.content;
+      req.onText(m.content);
+    }
+    for (const tc of m.tool_calls ?? []) {
+      if (!tc.function?.name) continue;
+      if (!calls.length) req.onToolStart();
+      // Ollama sends each tool call whole, with its arguments already parsed.
+      const args = tc.function.arguments;
+      calls.push({ id: "", name: tc.function.name, args: typeof args === "string" ? args : JSON.stringify(args ?? {}) });
+    }
+    if (chunk.done) {
+      doneReason = chunk.done_reason ?? null;
+      promptTokens = chunk.prompt_eval_count ?? null;
+      outputTokens = chunk.eval_count ?? 0;
+      break;
+    }
+  }
+
+  const message = buildMessage(req.model, text, calls, doneReason === "length" ? "max_tokens" : null, promptTokens, outputTokens);
   return { message, promptTokens, thinking: req.showThinking ? thinking.trim() : "" };
+}
+
+async function* ndjsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let buf = "";
+  for await (const bytes of body as unknown as AsyncIterable<Uint8Array>) {
+    buf += decoder.decode(bytes, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) yield line;
+    }
+  }
+  if (buf.trim()) yield buf.trim();
 }
 
 /** One-shot, non-streaming completion used for client-side compaction summaries. */
 export async function completeOnce(provider: OpenAIProviderId, model: string, system: string, user: string, signal?: AbortSignal): Promise<string> {
+  if (provider === "ollama") {
+    const info = await modelInfo(provider, model);
+    const msgs: OllamaMessage[] = [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ];
+    const res = await ollamaFetch(ollamaBody(model, msgs, info, { stream: false, think: false }), signal);
+    const out = ((await res.json()) as { message?: { content?: string } }).message?.content?.trim();
+    if (!out) throw new ProviderError("ollama", null, "Ollama returned an empty summary");
+    return out;
+  }
   const def = PROVIDERS[provider];
   const body: Record<string, unknown> = {
     model,
