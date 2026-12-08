@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-theme="tsf-dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Empty Software Factory</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111418'/%3E%3Cpath d='M7 24V13l6 4v-4l6 4v-4l6 4v7z' fill='none' stroke='%2367e8b0' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="navbar" id="navbar">
+      <div class="nav-left">
+        <button class="icon-btn" id="toggle-left" title="Toggle page tree ( [ )" aria-label="Toggle page tree">
+          <svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
+        </button>
+        <div class="brand">
+          <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><path d="M5 26V13l7 4.5V13l7 4.5V13l8 5v8z"/></svg>
+          <span class="brand-name">Empty Factory</span>
+          <span class="brand-purpose" id="brand-purpose"></span>
+        </div>
+        <div class="status-slot" data-slot="left"></div>
+      </div>
+      <div class="nav-center">
+        <div class="status-slot" data-slot="center"></div>
+        <div class="context-slot" data-slot="navbar"></div>
+      </div>
+      <div class="nav-right">
+        <div class="status-slot" data-slot="right"></div>
+        <button class="chip-btn" id="open-cron" title="Cron Prompts (R)"><span class="kbd">R</span> Cron</button>
+        <button class="chip-btn" id="open-settings" title="Core 4 settings ( , )"><span class="kbd">,</span> Core 4</button>
+        <button class="icon-btn" id="cycle-theme" title="Cycle theme (T)" aria-label="Cycle theme">
+          <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" class="fill"/></svg>
+        </button>
+        <button class="icon-btn" id="toggle-right" title="Toggle agent panel ( ] )" aria-label="Toggle agent panel">
+          <svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace" id="workspace">
+      <aside class="sidebar pages-panel" id="pages-panel">
+        <div class="panel-head">
+          <span class="panel-title">Lists &amp; Pages</span>
+          <div class="panel-actions">
+            <button class="icon-btn sm" id="new-page" title="New page (N)" aria-label="New page">
+              <svg viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M10 9v5M7.5 11.5h5"/></svg>
+            </button>
+            <button class="icon-btn sm" id="new-folder" title="New folder" aria-label="New folder">
+              <svg viewBox="0 0 20 20"><path d="M2.5 5.5h5l1.5 2h8.5v8.5h-15z"/><path d="M10 9.5v4M8 11.5h4"/></svg>
+            </button>
+          </div>
+        </div>
+        <nav class="tree" id="tree" aria-label="Page tree"></nav>
+        <div class="tree-root-drop" id="tree-root-drop">Drop here to move to root</div>
+      </aside>
+
+      <section class="focus" id="focus"></section>
+
+      <aside class="sidebar agent-panel" id="agent-panel">
+        <div class="panel-head">
+          <div class="panel-actions">
+            <select id="quick-model" class="mini-select" title="Model" aria-label="Model"></select>
+            <select id="quick-effort" class="mini-select" title="Thinking level" aria-label="Thinking level"></select>
+          </div>
+        </div>
+        <div class="feed" id="feed" aria-live="polite"></div>
+        <form class="composer" id="composer">
+          <div class="queue-note" id="queue-note"></div>
+          <div class="composer-box">
+            <textarea id="prompt" rows="2" placeholder="Steer the agent…  ( / to focus, Enter to send, Shift+Enter for a new line )"></textarea>
+            <div class="composer-row">
+              <label class="toggle-inline" title="Append the Custom User Prompt (Core 4 → Prompts) to this message">
+                <input type="checkbox" id="custom-toggle" /> <span>custom prompt</span>
+              </label>
+              <div class="composer-buttons">
+                <button type="button" class="composer-btn stop" id="stop-agent" title="Stop the agent" aria-label="Stop the agent">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5" /></svg>
+                </button>
+                <button type="submit" class="composer-btn send" id="send" title="Send (Enter)" aria-label="Send">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15.5v-11M5.5 9 10 4.5 14.5 9" /></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </aside>
+    </main>
+
+    <footer class="footer" id="footer">
+      <div class="context-slot" data-slot="footer"></div>
+    </footer>
+  </div>
+
+  <dialog class="modal" id="settings-modal" aria-labelledby="settings-title"></dialog>
+  <dialog class="modal" id="cron-modal" aria-labelledby="cron-title"></dialog>
+  <dialog class="modal narrow" id="help-modal" aria-labelledby="help-title"></dialog>
+  <dialog class="modal narrow" id="prompt-modal"></dialog>
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
